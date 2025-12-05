@@ -70,13 +70,13 @@ def main():
 			if "unet" in group:
 				model = UNet3D(
 					in_channel=6,
-					n_classes=3,
+					n_classes=4,
 					timesteps=4,
 					dropout=0.1
 				)
 
 			else: 
-				model=PrithviSeg(config["pretrained_cfg"], weights_path, True, n_classes=3, model_size=args.model_size)
+				model=PrithviSeg(config["pretrained_cfg"], weights_path, True, n_classes=4, model_size=args.model_size)
 
 			model=model.to(device)
 			model.load_state_dict(torch.load(checkpoint)["model_state_dict"])

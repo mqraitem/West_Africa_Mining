@@ -12,10 +12,10 @@ from matplotlib.colors import ListedColormap
 import matplotlib.pyplot as plt
 
 CLASS_NAMES = {
-	# 0: "everything else",
-	0: "oil palm",
-	1: "rubber",
-	2: "mining"
+	0: "everything else",
+	1: "oil palm",
+	2: "rubber",
+	3: "mining"
 }
 
 CLARITY_NAMES = {
@@ -166,15 +166,28 @@ def compute_accuracy(
 	all_acc_hls_tile[hls_tile_n] = per_group_acc
 	return all_acc_hls_tile
 
+import os
+import torch
+import numpy as np
+from tqdm import tqdm
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+
+CLASS_NAMES = {
+    0: "everything else",
+    1: "oil palm",
+    2: "rubber",
+    3: "mining"
+}
+
 def eval_save_predictions(data_loader, model, device, save_dir, model_name):
     """
     Saves:
-      - Colorized predictions: save_dir / model_name / predictions / <tile>.png
+      - Colorized predictions: save_dir / model_name / <tile>.png
       - Colorized ground truth: save_dir / gt / <tile>.png  (only if not already saved)
 
     Behavior:
-      - gt == -1 → black in GT image
-      - pred pixels where gt == -1 → black in prediction image
+      - gt == -1 → set to class 0 ("everything else") in both GT and prediction for visualization
     """
 
     # -----------------------------
@@ -187,20 +200,19 @@ def eval_save_predictions(data_loader, model, device, save_dir, model_name):
     os.makedirs(gt_dir,   exist_ok=True)
 
     # -----------------------------
-    # Colormap setup
+    # Colormap setup (4 real classes)
     # -----------------------------
-    # Base colors for classes (indices 1,2,3 in the colormap)
+    # Colors for classes 0..3 in order:
     base_colors = [
-        (0.0, 0.6, 0.0),   # class 0 = oil palm (green)
-        (0.9, 0.7, 0.0),   # class 1 = rubber (yellow)
-        (0.8, 0.1, 0.1),   # class 2 = mining (red)
+        (0.4, 0.4, 0.4),   # class 0 = everything else (gray, for example)
+        (0.0, 0.6, 0.0),   # class 1 = oil palm (green)
+        (0.9, 0.7, 0.0),   # class 2 = rubber (yellow)
+        (0.8, 0.1, 0.1),   # class 3 = mining (red)
     ]
 
-    # Prepend black for "ignore"/zero (index 0)
-    all_colors = [(0.0, 0.0, 0.0)] + base_colors   # 0 = black
-    class_cmap = ListedColormap(all_colors)
+    class_cmap = ListedColormap(base_colors)
 
-    # Legend handles for the three real classes (no black / ignore)
+    # Legend handles for 4 classes
     legend_handles = [
         plt.Line2D(
             [0], [0],
@@ -247,15 +259,12 @@ def eval_save_predictions(data_loader, model, device, save_dir, model_name):
                 gt_out_path = os.path.join(gt_dir, f"{tile_name}.png")
 
                 if not os.path.exists(gt_out_path):
-                    # Map GT to colormap indices:
-                    #   valid classes 0,1,2 → 1,2,3
-                    #   ignore (-1)        → 0 (black)
+                    # Copy GT and map ignore -> class 0 ("everything else")
                     gt_vis = gt_np.copy()
-                    gt_vis[~ignore_mask] = gt_vis[~ignore_mask] + 1
                     gt_vis[ignore_mask] = 0
 
                     fig, ax = plt.subplots(figsize=(6, 6))
-                    ax.imshow(gt_vis, cmap=class_cmap, interpolation='nearest')
+                    ax.imshow(gt_vis, cmap=class_cmap, interpolation='nearest', vmin=0, vmax=3)
                     ax.legend(legend_handles, legend_labels, title="Classes", loc="upper right")
                     ax.axis("off")
                     plt.savefig(gt_out_path, dpi=150, bbox_inches='tight')
@@ -266,15 +275,12 @@ def eval_save_predictions(data_loader, model, device, save_dir, model_name):
                 # -----------------------
                 pred_out_path = os.path.join(pred_dir, f"{tile_name}.png")
 
-                # Map predictions:
-                #   predicted classes 0,1,2 → 1,2,3
-                #   where gt == -1         → 0 (black)
+                # Copy prediction and also zero-out where GT is ignore
                 pred_vis = pred_np.copy()
-                pred_vis = pred_vis + 1           # 0→1, 1→2, 2→3
-                pred_vis[ignore_mask] = 0         # zero out ignored pixels → black
+                pred_vis[ignore_mask] = 0   # put ignored pixels into class 0 for viz
 
                 fig, ax = plt.subplots(figsize=(6, 6))
-                ax.imshow(pred_vis, cmap=class_cmap, interpolation='nearest')
+                ax.imshow(pred_vis, cmap=class_cmap, interpolation='nearest', vmin=0, vmax=3)
                 ax.legend(legend_handles, legend_labels, title="Classes", loc="upper right")
                 ax.axis("off")
                 plt.savefig(pred_out_path, dpi=150, bbox_inches='tight')
@@ -282,6 +288,7 @@ def eval_save_predictions(data_loader, model, device, save_dir, model_name):
 
     print(f"\nSaved predictions to: {pred_dir}")
     print(f"Saved ground truth to: {gt_dir}")
+
 
 def eval_data_loader(data_loader, model, device):
 	model.eval()

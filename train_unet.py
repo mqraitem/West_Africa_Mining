@@ -80,7 +80,7 @@ def main():
 	device = "cuda"
 	model = UNet3D(
 		in_channel=6,
-		n_classes=3,
+		n_classes=4,
 		timesteps=4,
 		dropout=0.1
 	)

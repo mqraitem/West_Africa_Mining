@@ -81,7 +81,7 @@ def main():
 
 	device = "cuda"
 	weights_path = config["pretrained_cfg"]["prithvi_model_new_weight"] if args.load_checkpoint else None
-	model=PrithviSeg(config["pretrained_cfg"], weights_path, True, n_classes=3, model_size=args.model_size, temporal_only=args.temporal_only) #wrapper of prithvi #initialization of prithvi is done by initializing prithvi_loader.py
+	model=PrithviSeg(config["pretrained_cfg"], weights_path, True, n_classes=4, model_size=args.model_size, temporal_only=args.temporal_only) #wrapper of prithvi #initialization of prithvi is done by initializing prithvi_loader.py
 
 	model=model.to(device)
 

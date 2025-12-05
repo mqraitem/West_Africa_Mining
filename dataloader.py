@@ -132,12 +132,22 @@ class mining_dataset(Dataset):
 		self.stds = stds
 
 	def process_gt(self, gt_mask):
-		gt_mask = np.where(gt_mask == 9, 0, gt_mask)
-		gt_mask = np.where(gt_mask == 10, 1, gt_mask)
-		gt_mask = np.where(gt_mask == 11, 2, gt_mask)
-		gt_mask = np.where((gt_mask != 0) & (gt_mask != 1) & (gt_mask != 2), -1, gt_mask)
+		# Make a copy to avoid modifying the input array in-place (optional)
+		gt = gt_mask.copy()
 
-		return gt_mask
+		# Handle NaNs first
+		nan_mask = np.isnan(gt)
+		
+		# Apply your remapping for non-NaN values
+		gt = np.where(gt == 8, 1, gt)
+		gt = np.where(gt == 9, 2, gt)
+		gt = np.where(gt == 10, 3, gt)
+		gt = np.where((gt != 1) & (gt != 2) & (gt != 3) & (~nan_mask), 0, gt)
+
+		# Finally assign -1 to NaNs
+		gt[nan_mask] = -1
+
+		return gt
 
 	def preprocess_image(self, image, means, stds):
 
@@ -153,10 +163,10 @@ class mining_dataset(Dataset):
 		return normalized_image
 
 	def get_gt_classes_distro(self): 
-		distro = np.zeros(3)
+		distro = np.zeros(4)
 		for i in range(len(self.data_dir)):
 			gt_mask = self.process_gt(load_raster_output(self.data_dir[i][2]))
-			for j in range(3):
+			for j in range(4):
 				distro[j] += np.sum(gt_mask == j)
 
 		distro = distro / distro.sum()
