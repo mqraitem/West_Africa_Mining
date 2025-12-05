@@ -1,0 +1,177 @@
+import torch
+from torch.utils.data import DataLoader
+import numpy as np
+import yaml
+import os
+import wandb
+import argparse
+from torch.optim import AdamW
+from torch.optim.lr_scheduler import ReduceLROnPlateau
+from tqdm import tqdm
+
+from prithvi_hf.unet import UNet3D
+
+from utils import segmentation_loss, eval_data_loader, save_checkpoint, str2bool
+from utils import data_path_mining, print_pergroup_accuracy_table
+
+from dataloader import mining_dataset
+
+#######################################################################################
+
+def main():
+
+	# Parse the arguments
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--learning_rate", type=float, default=1e-5, help="Learning rate for the model")
+	parser.add_argument("--logging", type=str2bool, default=False, help="Whether to log the results or not")
+	parser.add_argument("--model_size", type=str, default="300m", help="Size of the model to use")
+	parser.add_argument("--load_checkpoint", type=str2bool, default=False, help="Whether to load a checkpoint or not")
+	parser.add_argument("--group_name", type=str, default="default", help="Group name for wandb")
+	parser.add_argument("--batch_size", type=int, default=2, help="Batch size")
+	parser.add_argument("--data_percentage", type=float, default=1.0, help="Data percentage to use")
+	parser.add_argument("--using_sampler", type=str2bool, default=False, help="Whether to use sampler or not")
+	parser.add_argument("--temporal_only", type=str2bool, default=False, help="Whether to use temporal only attention or not")
+
+	args = parser.parse_args()
+
+	wandb_config = {
+		"learningrate": args.learning_rate,
+		"model_size": args.model_size,
+		"load_checkpoint": args.load_checkpoint, 
+		"batch_size": args.batch_size,
+		"data_percentage": args.data_percentage,
+	}
+
+	wandb_name = str(wandb_config["learningrate"]) + "_batch_size-" + str(args.batch_size)
+
+	with open(f'configs/config_{args.model_size}.yaml', 'r') as f:
+		config = yaml.safe_load(f)
+
+	config["training"]["n_iteration"] = 200
+
+	config["training"]["batch_size"] = args.batch_size
+	config["validation"]["batch_size"] = args.batch_size
+	config["test"]["batch_size"] = args.batch_size
+
+	group_name = args.group_name 
+
+	if args.logging: 
+		wandb.init(
+				project=f"data_mining_{args.data_percentage}_11",
+				group=group_name,
+				config = wandb_config, 
+				name=wandb_name,
+				)
+		wandb.run.log_code(".")
+
+	path_train=data_path_mining("training", args.data_percentage)
+	path_val=data_path_mining("validation", args.data_percentage)
+	path_test=data_path_mining("testing", args.data_percentage)
+
+	mining_dataset_train=mining_dataset(path_train,split="training", data_percentage=args.data_percentage)
+	mining_dataset_val=mining_dataset(path_val,split="validation", data_percentage=args.data_percentage)
+	mining_dataset_test=mining_dataset(path_test,split="testing", data_percentage=args.data_percentage)
+
+
+	train_dataloader=DataLoader(mining_dataset_train,batch_size=config["training"]["batch_size"],shuffle=config["training"]["shuffle"],num_workers=2)
+	val_dataloader=DataLoader(mining_dataset_val,batch_size=config["validation"]["batch_size"],shuffle=config["validation"]["shuffle"],num_workers=1)
+	test_dataloader=DataLoader(mining_dataset_test,batch_size=config["test"]["batch_size"],shuffle=config["validation"]["shuffle"],num_workers=1)
+
+	device = "cuda"
+	model = UNet3D(
+		in_channel=6,
+		n_classes=3,
+		timesteps=4,
+		dropout=0.1
+	)
+	model=model.to(device)
+
+	group_name_checkpoint = f"{group_name}_{args.data_percentage}"
+	checkpoint_dir = config["training"]["checkpoint_dir"] + f"/{group_name_checkpoint}"
+	os.makedirs(checkpoint_dir, exist_ok=True)
+	checkpoint = f"{checkpoint_dir}/{wandb_name}.pth"
+	
+	optimizer = AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
+	scheduler = ReduceLROnPlateau(optimizer, mode='min', factor=0.9, patience=5, verbose=True)
+
+	best_acc_val=0
+	for epoch in range(config["training"]["n_iteration"]):
+
+		loss_i=0.0
+
+		print("iteration started")
+		model.train()
+
+		for j,batch_data in tqdm(enumerate(train_dataloader), total=len(train_dataloader)):
+
+			input = batch_data["image"].float()
+			gt_mask = batch_data["gt_mask"]
+			clarity_image = batch_data["clarity_image"]
+
+			input=input.to(device)
+			gt_mask=gt_mask.to(device)
+			clarity_image=clarity_image.to(device)
+
+			optimizer.zero_grad()
+			out=model(input)
+
+			loss=segmentation_loss(mask=gt_mask,pred=out,device=device, class_weights=mining_dataset_train.get_gt_classes_weights())
+			loss_i += loss.item() * input.size(0)  # Multiply by batch size
+
+			loss.backward()
+			optimizer.step()
+
+			if j%10==0:
+				to_print = f"Epoch: {epoch}, iteration: {j}, loss: {loss.item()} \n "
+				print(to_print)
+
+
+		epoch_loss_train = loss_i / len(train_dataloader.dataset)
+
+		# Validation Phase
+		acc_dataset_val, _, epoch_loss_val, acc_dataset_perclass_val = eval_data_loader(val_dataloader, model, device)
+		acc_dataset_test, _, epoch_loss_test, acc_dataset_perclass_test = eval_data_loader(test_dataloader, model, device)
+
+		if args.logging: 
+			to_log = {} 
+			to_log["epoch"] = epoch + 1 
+			to_log["val_loss"] = epoch_loss_val
+			to_log["test_loss"] = epoch_loss_test
+			to_log["train_loss"] = epoch_loss_train
+			to_log["learning_rate"] = optimizer.param_groups[0]['lr']
+			for key, value in acc_dataset_perclass_val.items():
+				to_log[f"acc_val_{key}"] = value
+				to_log[f"acc_test_{key}"] = acc_dataset_perclass_test[key]
+
+			wandb.log(to_log)
+
+		print("="*100)
+		to_print = f"Epoch: {epoch}, val_loss: {epoch_loss_val} \n "
+		for key, value in acc_dataset_perclass_val.items():
+			to_print += f"{key}: {value} \n "
+
+		print_pergroup_accuracy_table(acc_dataset_perclass_val)
+		scheduler.step(epoch_loss_val)
+
+		if acc_dataset_val>best_acc_val:
+			save_checkpoint(model, optimizer, epoch, epoch_loss_train, epoch_loss_val, checkpoint)
+			best_acc_val=acc_dataset_val
+
+	model.load_state_dict(torch.load(checkpoint)["model_state_dict"])
+
+	acc_dataset_val, _, epoch_loss_val, acc_dataset_perclass_val = eval_data_loader(val_dataloader, model, device)
+	acc_dataset_test, _, epoch_loss_test, acc_dataset_perclass_test = eval_data_loader(test_dataloader, model, device)
+
+	if args.logging:
+		for key, value in acc_dataset_perclass_val.items():
+			wandb.run.summary[f"best_acc_val_{key}"] = value
+			wandb.run.summary[f"best_acc_test_{key}"] = acc_dataset_perclass_test[key]
+		wandb.run.summary[f"best_avg_acc_val"] = acc_dataset_val
+		wandb.run.summary[f"best_avg_acc_test"] = acc_dataset_test
+
+	if args.logging: 
+		wandb.finish()
+	
+	
+if __name__ == "__main__":
+	main()
